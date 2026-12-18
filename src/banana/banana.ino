@@ -2,15 +2,15 @@
   Banana for Peach
   ================
   Hagiwo's chord VCO, the firmware of WGD Modular's Banana module, on Peach.
-  Four voices play one of eight chords in 16 inversions, and in half of the
-  inversions a fifth voice adds the root as a bass note. All voices play the
-  same wave, one of eight.
+  Four voices play one of nine chords in eight open voicings, with or without
+  a fifth voice that adds the root as a bass note. All voices play the same
+  wave, one of eight.
 
   Pins:
   1 V/Oct CV            A5  pitch
   Frequency pot         A1  coarse pitch, fully left = C1 at 0 V
   Detune pot            A2  inversion, 16 steps
-  OSC 2 Level pot + CV  A3  chord, 8 steps
+  OSC 2 Level pot + CV  A3  chord, 9 steps
   Wave button           D8  next wave, saved in EEPROM
   Out                   A0  DAC
 
@@ -63,7 +63,8 @@ const int SETTING_ADDRESS = 0;
 const uint8_t SETTING_BASE = 0xB0;
 
 // Semitones above the root of the four chord voices.
-const uint8_t CHORDS[8][4] = {
+const int CHORD_COUNT = 9;
+const uint8_t CHORDS[CHORD_COUNT][4] = {
   { 0, 4, 7, 12 },  // major
   { 0, 4, 7, 11 },  // major 7th
   { 0, 4, 7, 14 },  // major add 9
@@ -71,21 +72,27 @@ const uint8_t CHORDS[8][4] = {
   { 0, 3, 7, 14 },  // minor add 9
   { 0, 3, 7, 10 },  // minor 7th
   { 0, 3, 7, 12 },  // minor
+  { 0, 7, 7, 12 },  // root and 5th
   { 0, 0, 0, 0 },   // root only
 };
 
+// The bass plays the root an octave down, below every inversion.
+const int BASS_NOTE = -12;
+
 // How many octaves each chord voice moves up, and whether the bass plays.
-// Going up, the voices move up one after the other, then the bass comes in
-// and they come back down.
+// Open voicings: the first four steps are the root position over two octaves,
+// the 1st and 2nd inversion and a close chord. The next four have the same
+// lowest notes, spread over up to three octaves. Then the bass comes in and
+// they go back.
 struct Inversion {
   uint8_t up[4];
   bool bass;
 };
 const Inversion INVERSIONS[16] = {
-  { { 0, 0, 0, 0 }, false }, { { 1, 0, 0, 0 }, false }, { { 1, 1, 0, 0 }, false }, { { 1, 1, 1, 0 }, false },
-  { { 1, 1, 1, 1 }, false }, { { 2, 1, 1, 1 }, false }, { { 2, 2, 1, 1 }, false }, { { 2, 2, 2, 1 }, false },
-  { { 2, 2, 2, 1 }, true },  { { 2, 2, 1, 1 }, true },  { { 2, 1, 1, 1 }, true },  { { 1, 1, 1, 1 }, true },
-  { { 1, 1, 1, 0 }, true },  { { 1, 1, 0, 0 }, true },  { { 1, 0, 0, 0 }, true },  { { 0, 0, 0, 0 }, true },
+  { { 0, 1, 0, 1 }, false }, { { 1, 0, 1, 1 }, false }, { { 1, 1, 0, 1 }, false }, { { 2, 1, 1, 0 }, false },
+  { { 0, 2, 1, 2 }, false }, { { 2, 0, 1, 2 }, false }, { { 1, 2, 0, 2 }, false }, { { 2, 3, 1, 0 }, false },
+  { { 2, 3, 1, 0 }, true }, { { 1, 2, 0, 2 }, true }, { { 2, 0, 1, 2 }, true }, { { 0, 2, 1, 2 }, true },
+  { { 2, 1, 1, 0 }, true }, { { 1, 1, 0, 1 }, true }, { { 1, 0, 1, 1 }, true }, { { 0, 1, 0, 1 }, true },
 };
 
 // One cycle each, with the value at the end of the cycle as the last entry.
@@ -132,7 +139,8 @@ int chordIndex = 0;
 
 // The note each voice plays, in semitones above the root, or played last
 // while it fades out, and for how many of the five voices it plays.
-int8_t voiceNote[VOICES] = { -1, -1, -1, -1, -1 };
+const int8_t NO_NOTE = -128;
+int8_t voiceNote[VOICES] = { NO_NOTE, NO_NOTE, NO_NOTE, NO_NOTE, NO_NOTE };
 int voiceCount[VOICES];
 bool voiceOn[VOICES];
 
@@ -414,7 +422,7 @@ void updateVoices() {
   int notes = 0;
   for (int v = 0; v < VOICES; v++) {
     if (v == 4 && !inversion.bass) break;
-    int n = v < 4 ? CHORDS[chordIndex][v] + 12 * inversion.up[v] : 0;
+    int n = v < 4 ? CHORDS[chordIndex][v] + 12 * inversion.up[v] : BASS_NOTE;
     if (root * exp2f(n / 12.0f) >= FADE_END_HZ) continue;
     int k = 0;
     while (k < notes && note[k] != n) k++;
@@ -487,8 +495,8 @@ void updateVoices() {
   bool follows[VOICES];
   bool high = false;
   for (int v = 0; v < VOICES; v++) {
-    frequencyOf[v] = voiceNote[v] < 0 ? 0.0f : root * exp2f(voiceNote[v] / 12.0f);
-    follows[v] = voiceNote[v] >= 0 && frequencyOf[v] < FADE_END_HZ;
+    frequencyOf[v] = voiceNote[v] == NO_NOTE ? 0.0f : root * exp2f(voiceNote[v] / 12.0f);
+    follows[v] = voiceNote[v] != NO_NOTE && frequencyOf[v] < FADE_END_HZ;
     if (follows[v] && frequencyOf[v] > SINE_START_HZ) high = true;
   }
   // If a note lands within about a semitone of a voice that stayed, while
@@ -523,7 +531,7 @@ void updateVoices() {
       frequencyOf[b] = frequency;
       follows[b] = true;
       voiceOn[a] = false;
-      voiceNote[a] = -1;
+      voiceNote[a] = NO_NOTE;
       follows[a] = false;
       tookOver[k] = moved = true;
     }
@@ -578,7 +586,7 @@ void setup() {
   }
 
   inversionIndex = stepOf(readPot(A2), -1, 16);
-  chordIndex = stepOf(readPot(A3), -1, 8);
+  chordIndex = stepOf(readPot(A3), -1, CHORD_COUNT);
   updateVoices();
 
   //DAC setting
@@ -608,7 +616,7 @@ void loop() {
   lastRead = now;
 
   inversionIndex = stepOf(readPot(A2), inversionIndex, 16);
-  chordIndex = stepOf(readPot(A3), chordIndex, 8);
+  chordIndex = stepOf(readPot(A3), chordIndex, CHORD_COUNT);
   if (buttonPressed()) {
     selectedWave = (selectedWave + 1) % WAVES;
     EEPROM.update(SETTING_ADDRESS, SETTING_BASE + selectedWave);
